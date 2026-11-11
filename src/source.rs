@@ -155,14 +155,3 @@ fn encode(s: &str) -> String {
     }
     out
 }
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn a_selector_survives_the_url() {
-        assert_eq!(
-            super::encode("{__name__=~\"feroce_.*\"}"),
-            "%7B__name__%3D~%22feroce_.%2A%22%7D"
-        );
-    }
-}

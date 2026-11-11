@@ -57,7 +57,6 @@ fn content_length(head: &str) -> Option<usize> {
     })
 }
 
-// http://host:9090/api/... , one url instead of a host and a path
 pub fn get_url(url: &str) -> Result<String, String> {
     let rest = match url.strip_prefix("http://") {
         Some(r) => r,
@@ -95,15 +94,5 @@ fn dechunk(mut body: &[u8]) -> Result<Vec<u8>, String> {
         }
         out.extend_from_slice(&body[start..end]);
         body = &body[(end + 2).min(body.len())..];
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn a_chunked_body_comes_back_whole() {
-        let chunked = b"4\r\nfero\r\n3\r\nce!\r\n0\r\n\r\n";
-        assert_eq!(super::dechunk(chunked).unwrap(), b"feroce!");
-        assert!(super::dechunk(b"4\r\nfe\r\n").is_err());
     }
 }

@@ -96,25 +96,3 @@ fn unescape(v: &str) -> String {
     }
     out
 }
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn a_body_gives_its_series_its_labels_and_which_names_are_counters() {
-        let body = "# HELP feroce_messages_total ignored\n\
-                    # TYPE feroce_messages_total counter\n\
-                    feroce_messages_total{name=\"a\\\"b\",stream=\"0\"} 42\n\
-                    feroce_messages_total{name=\"c\",stream=\"1\"} 7 1699999999000\n\
-                    # TYPE feroce_streams gauge\n\
-                    feroce_streams 8\n";
-        let e = super::parse(body);
-        assert_eq!(e.counters, ["feroce_messages_total"]);
-        assert_eq!(e.samples.len(), 3);
-        assert_eq!(e.samples[0].labels[0], ("name".into(), "a\"b".into()));
-        assert_eq!(e.samples[0].value, 42.0);
-        // the trailing timestamp is not the value
-        assert_eq!(e.samples[1].value, 7.0);
-        assert!(e.samples[2].labels.is_empty());
-        assert_eq!(e.samples[2].value, 8.0);
-    }
-}

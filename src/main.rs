@@ -51,13 +51,12 @@ impl Args {
                 .select
                 .clone()
                 .ok_or("--select is required with --prometheus")?;
-            let label = format!("{url} {select}");
             return Ok((
                 Source::Prom {
                     url: url.clone(),
-                    select,
+                    select: select.clone(),
                 },
-                label,
+                format!("{select} · "),
             ));
         }
         if self.target.is_empty() {
@@ -71,7 +70,7 @@ impl Args {
                 path: self.path.clone(),
                 seen: Default::default(),
             },
-            format!("scraping {}", self.target.join(" ")),
+            String::new(),
         ))
     }
 }
@@ -93,6 +92,8 @@ pub struct App {
     metric_state: ListState,
     series_state: TableState,
     pinned: bool,
+    filter: String,
+    typing: bool,
 }
 
 impl App {
@@ -108,11 +109,29 @@ impl App {
             metric_state: ListState::default(),
             series_state: TableState::default(),
             pinned: false,
+            filter: String::new(),
+            typing: false,
         }
     }
 
+    // the metric list the filter leaves, which is what every pane is indexed on
+    fn visible(&self) -> impl Iterator<Item = (&String, &Metric)> {
+        let needle = self.filter.to_lowercase();
+        self.store
+            .metrics
+            .iter()
+            .filter(move |(name, _)| needle.is_empty() || name.to_lowercase().contains(&needle))
+    }
+
     fn metric(&self) -> Option<(&String, &Metric)> {
-        self.store.metrics.iter().nth(self.metric_state.selected()?)
+        self.visible().nth(self.metric_state.selected()?)
+    }
+
+    fn reselect(&mut self) {
+        let any = self.visible().next().is_some();
+        self.metric_state.select(any.then_some(0));
+        self.series_state.select(Some(0));
+        self.pinned = false;
     }
 
     fn pinned_track(&self) -> Option<&Track> {
@@ -135,7 +154,7 @@ impl App {
             // the age of the newest sample, not of the newest attempt
             self.last_poll = Some(*t);
         }
-        if self.metric_state.selected().is_none() && !self.store.metrics.is_empty() {
+        if self.metric_state.selected().is_none() && self.visible().next().is_some() {
             self.metric_state.select(Some(0));
         }
         if self.series_state.selected().is_none() {
@@ -144,9 +163,28 @@ impl App {
     }
 
     fn key(&mut self, k: KeyEvent) -> bool {
+        if k.code == KeyCode::Char('c') && k.modifiers.contains(KeyModifiers::CONTROL) {
+            return true;
+        }
+        if self.typing {
+            match k.code {
+                KeyCode::Esc => {
+                    self.filter.clear();
+                    self.typing = false;
+                }
+                KeyCode::Enter => self.typing = false,
+                KeyCode::Backspace => {
+                    self.filter.pop();
+                }
+                KeyCode::Char(c) => self.filter.push(c),
+                _ => return false,
+            }
+            self.reselect();
+            return false;
+        }
         match k.code {
             KeyCode::Char('q') => return true,
-            KeyCode::Char('c') if k.modifiers.contains(KeyModifiers::CONTROL) => return true,
+            KeyCode::Char('/') => self.typing = true,
             KeyCode::Tab | KeyCode::BackTab => {
                 self.focus = match self.focus {
                     Focus::Metrics => Focus::Series,
@@ -164,7 +202,7 @@ impl App {
 
     fn step(&mut self, delta: isize) {
         let len = match self.focus {
-            Focus::Metrics => self.store.metrics.len(),
+            Focus::Metrics => self.visible().count(),
             Focus::Series => self.metric().map_or(0, |(_, m)| m.series.len()),
         };
         if len == 0 {
@@ -209,7 +247,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let args = Args::parse();
     let (mut source, label) = args.source()?;
     let window = args.window;
-    let interval = Duration::from_secs_f64(args.interval.max(0.1));
+    let interval = args.interval.max(0.1);
 
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
@@ -224,11 +262,11 @@ fn main() -> Result<(), Box<dyn Error>> {
                 return;
             }
             // an even poll locks onto the exporter's tick and repeats one phase error
-            thread::sleep(interval.mul_f64(0.75 + 0.5 * jitter()));
+            thread::sleep(Duration::from_secs_f64(interval * (0.75 + 0.5 * jitter())));
         }
     });
 
-    let mut app = App::new(label, window, (window / args.interval).ceil() as usize);
+    let mut app = App::new(label, window, (window / interval).ceil() as usize);
     let mut terminal = setup()?;
     let outcome = run(&mut terminal, &mut app, &rx);
     restore();

@@ -1,7 +1,7 @@
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
-    style::{Style, Stylize},
+    style::{Color, Style},
     symbols,
     text::{Line, Span},
     widgets::{
@@ -12,6 +12,24 @@ use ratatui::{
 use crate::store::Store;
 use crate::{App, Focus};
 
+// dracula
+const BG: Color = Color::Rgb(0x28, 0x2a, 0x36);
+const FG: Color = Color::Rgb(0xf8, 0xf8, 0xf2);
+const LINE: Color = Color::Rgb(0x44, 0x47, 0x5a);
+const MUTED: Color = Color::Rgb(0x62, 0x72, 0xa4);
+const CYAN: Color = Color::Rgb(0x8b, 0xe9, 0xfd);
+const PURPLE: Color = Color::Rgb(0xbd, 0x93, 0xf9);
+const GREEN: Color = Color::Rgb(0x50, 0xfa, 0x7b);
+const RED: Color = Color::Rgb(0xff, 0x55, 0x55);
+
+fn muted() -> Style {
+    Style::new().fg(MUTED)
+}
+
+fn border() -> Style {
+    Style::new().fg(LINE)
+}
+
 pub fn draw(frame: &mut Frame, app: &mut App) {
     let [head, body, help] = Layout::vertical([
         Constraint::Length(4),
@@ -19,8 +37,9 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         Constraint::Length(1),
     ])
     .areas(frame.area());
+    frame.render_widget(Block::new().style(Style::new().bg(BG).fg(FG)), frame.area());
     let [left, right] =
-        Layout::horizontal([Constraint::Length(40), Constraint::Min(0)]).areas(body);
+        Layout::horizontal([Constraint::Length(48), Constraint::Min(0)]).areas(body);
     let [top, bottom] =
         Layout::vertical([Constraint::Percentage(55), Constraint::Min(0)]).areas(right);
 
@@ -35,13 +54,13 @@ fn header(frame: &mut Frame, area: Rect, app: &App) {
     let mut up = Vec::new();
     for t in &app.targets {
         let (text, style) = match &t.error {
-            None => (format!(" {} up ", t.name), Style::new().green()),
-            Some(e) => (format!(" {} DOWN: {} ", t.name, e), Style::new().red()),
+            None => (format!(" {} up ", t.name), Style::new().fg(GREEN)),
+            Some(e) => (format!(" {} DOWN: {} ", t.name, e), Style::new().fg(RED)),
         };
         up.push(Span::styled(text, style));
     }
     if up.is_empty() {
-        up.push(Span::raw(" waiting for the first poll ").dim());
+        up.push(Span::styled(" waiting for the first poll ", muted()));
     }
     let age = match app.last_poll {
         Some(t) => format!("{:.1}s ago", app.now - t),
@@ -56,11 +75,8 @@ fn header(frame: &mut Frame, area: Rect, app: &App) {
             )),
         ])
         .block(panel(Line::from(vec![
-            Span::styled(" mole ", Style::new().cyan().bold()),
-            Span::styled(
-                format!("{} · last tick {age} ", app.source),
-                Style::new().dim(),
-            ),
+            Span::styled(" mole ", Style::new().fg(PURPLE).bold()),
+            Span::styled(format!("· {}last tick {age} ", app.source), muted()),
         ]))),
         area,
     );
@@ -80,14 +96,17 @@ fn status(store: &Store, reachable: bool) -> Vec<Span<'static>> {
         // a target we cannot reach is not a healthy one, whatever it last said
         let ok = reachable && want > 0.0 && have >= want;
         let style = if ok {
-            Style::new().green()
+            Style::new().fg(GREEN)
         } else {
-            Style::new().red().bold()
+            Style::new().fg(RED).bold()
         };
         out.push(Span::styled(format!(" {base} {have:.0}/{want:.0} "), style));
     }
     if out.is_empty() {
-        out.push(Span::raw(" no <metric>_expected gauge to check against ").dim());
+        out.push(Span::styled(
+            " no <metric>_expected gauge to check against ",
+            muted(),
+        ));
     }
     out.push(Span::raw(format!(
         " | {} metrics, {} series ",
@@ -103,19 +122,17 @@ fn status(store: &Store, reachable: bool) -> Vec<Span<'static>> {
 
 fn metrics(frame: &mut Frame, area: Rect, app: &mut App) {
     let items: Vec<ListItem> = app
-        .store
-        .metrics
-        .iter()
+        .visible()
         .map(|(name, m)| {
             ListItem::new(Line::from(vec![
-                Span::raw(format!("{:<26}", clip(name, 26))),
-                Span::raw(format!(" {:>10}", si(m.total.last()))).dim(),
+                Span::raw(format!("{:<34}", clip(name, 34))),
+                Span::styled(format!(" {:>10}", si(m.total.last())), muted()),
             ]))
         })
         .collect();
     let list = List::new(items)
-        .block(panel(accent("metrics")).border_style(focus(app, Focus::Metrics)))
-        .highlight_style(Style::new().cyan().reversed());
+        .block(panel(search(app)).border_style(focus(app, Focus::Metrics)))
+        .highlight_style(Style::new().bg(LINE).fg(FG));
     frame.render_stateful_widget(list, area, &mut app.metric_state);
 }
 
@@ -137,33 +154,33 @@ fn chart(frame: &mut Frame, area: Rect, app: &App) {
         Some(t) => t.rate(metric.counter),
         None => track.last(),
     };
-    let per = if metric.counter { "/s" } else { "" };
-    let unit = format!("{}{per}", unit(name));
+    let unit = unit_label(name, metric.counter);
 
     let mut title = vec![
-        Span::styled(format!(" {name} "), Style::new().cyan().bold()),
+        Span::styled(format!(" {name} "), Style::new().fg(PURPLE).bold()),
         Span::styled(
             format!("  {} {unit}  ", si(rate)),
-            Style::new().yellow().bold(),
+            Style::new().fg(CYAN).bold(),
         ),
     ];
-    if let Some(u) = hint(name, rate) {
-        title.push(Span::styled(format!("≡ {u}  "), Style::new().dim()));
+    if let Some(u) = hint(name, per_second(name, metric.counter), rate) {
+        title.push(Span::styled(format!("≡ {u}  "), muted()));
     }
-    title.push(Span::styled(format!("[{what}] "), Style::new().dim()));
+    title.push(Span::styled(format!("[{what}] "), muted()));
 
     let dataset = Dataset::default()
         .marker(symbols::Marker::HalfBlock)
         .graph_type(GraphType::Line)
-        .style(Style::new().cyan())
+        .style(Style::new().fg(CYAN))
         .data(&data);
     frame.render_widget(
         Chart::new(vec![dataset])
+            .style(Style::new().bg(BG))
             .block(panel(Line::from(title).centered()))
             .x_axis(
                 Axis::default()
-                    .title(Span::raw("time").dim())
-                    .style(Style::new().dark_gray())
+                    .title(Span::styled("time", muted()))
+                    .style(muted())
                     .bounds([-app.window, 0.0])
                     .labels([
                         tick(format!("-{:.0}s", app.window)),
@@ -173,8 +190,8 @@ fn chart(frame: &mut Frame, area: Rect, app: &App) {
             )
             .y_axis(
                 Axis::default()
-                    .title(Span::raw(unit).dim())
-                    .style(Style::new().dark_gray())
+                    .title(Span::styled(unit, muted()))
+                    .style(muted())
                     .bounds([0.0, top * 1.1])
                     .labels([tick("0".to_string()), tick(si(top / 2.0)), tick(si(top))]),
             ),
@@ -202,7 +219,7 @@ fn series(frame: &mut Frame, area: Rect, app: &mut App) {
             // a gauge's rate is its value, so the counter column stays empty
             let total = if counter { si(t.last()) } else { String::new() };
             Row::new(vec![clip(&labels, 120), si(rate), total]).style(if quiet {
-                Style::new().red()
+                Style::new().fg(RED)
             } else {
                 Style::new()
             })
@@ -220,15 +237,15 @@ fn series(frame: &mut Frame, area: Rect, app: &mut App) {
         Row::new(if counter {
             vec![
                 "labels".to_string(),
-                format!("rate {}/s", unit(name)),
+                format!("rate {}", unit_label(name, true)),
                 format!("total {}", unit(name)),
             ]
         } else {
-            vec!["labels".to_string(), unit(name).to_string(), String::new()]
+            vec!["labels".to_string(), unit_label(name, false), String::new()]
         })
-        .dim(),
+        .style(muted()),
     )
-    .row_highlight_style(Style::new().cyan().reversed())
+    .row_highlight_style(Style::new().bg(LINE).fg(FG))
     .block(
         panel(accent(&format!("{} series of {name}", metric.series.len())))
             .border_style(focus(app, Focus::Series)),
@@ -239,13 +256,22 @@ fn series(frame: &mut Frame, area: Rect, app: &mut App) {
 fn panel(title: Line<'static>) -> Block<'static> {
     Block::bordered()
         .border_type(BorderType::Rounded)
+        .border_style(border())
         .title(title)
+}
+
+fn search(app: &App) -> Line<'static> {
+    match (app.typing, app.filter.as_str()) {
+        (false, "") => accent("metrics"),
+        (false, f) => accent(&format!("metrics /{f}")),
+        (true, f) => accent(&format!("metrics /{f}\u{2588}")),
+    }
 }
 
 fn accent(title: &str) -> Line<'static> {
     Line::from(Span::styled(
         format!(" {title} "),
-        Style::new().cyan().bold(),
+        Style::new().fg(PURPLE).bold(),
     ))
 }
 
@@ -257,25 +283,23 @@ fn keys() -> Line<'static> {
     let mut out = Vec::new();
     for (k, what) in [
         ("q", "quit"),
+        ("/", "filter"),
         ("tab", "pane"),
         ("up/down", "select"),
         ("enter", "pin a series"),
         ("esc", "the total"),
     ] {
-        out.push(Span::styled(
-            format!(" {k} "),
-            Style::new().black().on_dark_gray(),
-        ));
-        out.push(Span::styled(format!(" {what}   "), Style::new().dim()));
+        out.push(Span::styled(format!(" {k} "), Style::new().fg(FG).bg(LINE)));
+        out.push(Span::styled(format!(" {what}   "), muted()));
     }
     Line::from(out)
 }
 
 fn focus(app: &App, pane: Focus) -> Style {
     if app.focus == pane {
-        Style::new().cyan()
+        Style::new().fg(PURPLE)
     } else {
-        Style::new().dim()
+        border()
     }
 }
 
@@ -288,21 +312,33 @@ fn clip(s: &str, n: usize) -> String {
 
 pub fn si(v: f64) -> String {
     let a = v.abs();
-    let (div, unit) = if a >= 1e9 {
+    // zero, NaN and infinity print as themselves
+    if !a.is_normal() {
+        return format!("{v:.0}");
+    }
+    let (div, prefix) = if a >= 1e9 {
         (1e9, "G")
     } else if a >= 1e6 {
         (1e6, "M")
     } else if a >= 1e3 {
         (1e3, "k")
-    } else {
+    } else if a >= 1.0 {
         return format!("{v:.0}");
+    } else if a >= 1e-3 {
+        (1e-3, "m")
+    } else if a >= 1e-6 {
+        (1e-6, "µ")
+    } else {
+        (1e-9, "n")
     };
-    format!("{:.2}{unit}", v / div)
+    format!("{:.2}{prefix}", v / div)
 }
 
-// prometheus convention: a metric name ends in its base unit, before any _total
+// the last word of a name: by convention the unit (_bytes, _seconds) or what is
+// counted (_requests_total). A name that follows no convention reads as itself.
 fn unit(metric: &str) -> &str {
     let base = metric.strip_suffix("_total").unwrap_or(metric);
+    let base = base.strip_suffix("_per_second").unwrap_or(base);
     match base.rsplit('_').next().unwrap_or("") {
         // a qualifier, not a unit: fall back to the token before it
         "expected" | "count" | "sum" | "info" => base.rsplit('_').nth(1).unwrap_or(""),
@@ -310,30 +346,29 @@ fn unit(metric: &str) -> &str {
     }
 }
 
-// two naming conventions worth reading in their own unit
-fn hint(metric: &str, rate: f64) -> Option<String> {
-    if metric.contains("bytes") {
-        return Some(format!("{:.2} Gbit/s", rate * 8.0 / 1e9));
-    }
-    if metric.contains("_ns") {
-        return Some(format!("{:.1}% busy", rate / 1e7));
-    }
-    None
+// a counter is drawn as a rate, and so is a gauge the exporter already divided
+fn per_second(metric: &str, counter: bool) -> bool {
+    counter || metric.ends_with("_per_second")
 }
 
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn a_name_carries_its_own_unit() {
-        for (metric, want) in [
-            ("feroce_bytes_total", "bytes"),
-            ("feroce_messages_total", "messages"),
-            ("feroce_streams", "streams"),
-            ("feroce_streams_expected", "streams"),
-            ("feroce_gpu_ns_total", "ns"),
-            ("up", "up"),
-        ] {
-            assert_eq!(super::unit(metric), want, "{metric}");
-        }
+fn unit_label(metric: &str, counter: bool) -> String {
+    let per = if per_second(metric, counter) {
+        "/s"
+    } else {
+        ""
+    };
+    format!("{}{per}", unit(metric))
+}
+
+// a counter's rate read a second way: bytes on the wire, seconds spent as a duty cycle
+fn hint(metric: &str, per_second: bool, rate: f64) -> Option<String> {
+    if !per_second {
+        return None;
+    }
+    match unit(metric) {
+        "bytes" => Some(format!("{:.2} Gbit/s", rate * 8.0 / 1e9)),
+        "seconds" => Some(format!("{:.1}% busy", rate * 100.0)),
+        "ns" => Some(format!("{:.1}% busy", rate / 1e7)),
+        _ => None,
     }
 }

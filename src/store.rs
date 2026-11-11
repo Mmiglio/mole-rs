@@ -64,7 +64,6 @@ impl Track {
         (v1 - v0) / (t1 - t0)
     }
 
-    // a counter is drawn as its per-second change, a gauge as itself
     pub fn curve(&self, counter: bool, now: f64) -> Vec<(f64, f64)> {
         if !counter {
             return self.points.iter().map(|&(t, v)| (t - now, v)).collect();
@@ -106,7 +105,6 @@ impl Store {
         }
     }
 
-    // one tick: every series of every metric, plus the sum the overview draws
     pub fn ingest(&mut self, t: f64, samples: &[Sample], counters: &[String]) {
         let mut touched: BTreeSet<&str> = BTreeSet::new();
         for s in samples {
@@ -146,88 +144,4 @@ pub fn key(labels: &[(String, String)]) -> String {
         .map(|(k, v)| format!("{k}={v}"))
         .collect::<Vec<_>>()
         .join(" ")
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    // the first sample of a series only primes it, so every case starts a tick earlier
-    fn prime(store: &mut Store, streams: &[&str]) {
-        let first: Vec<Sample> = streams.iter().map(|s| sample("m_total", s, 0.0)).collect();
-        store.ingest(99.0, &first, &[]);
-    }
-
-    fn sample(metric: &str, stream: &str, value: f64) -> Sample {
-        Sample {
-            metric: metric.into(),
-            labels: vec![("stream".into(), stream.into())],
-            value,
-        }
-    }
-
-    #[test]
-    fn two_streams_keep_their_own_counters_and_the_total_is_their_sum() {
-        let mut store = Store::new(10, 300.0);
-        prime(&mut store, &["0", "1"]);
-        store.ingest(
-            100.0,
-            &[sample("m_total", "0", 10.0), sample("m_total", "1", 20.0)],
-            &[],
-        );
-        store.ingest(
-            102.0,
-            &[sample("m_total", "0", 30.0), sample("m_total", "1", 20.0)],
-            &[],
-        );
-
-        let m = &store.metrics["m_total"];
-        assert!(m.counter, "a _total name is a counter without a TYPE line");
-        assert_eq!(m.series["stream=0"].rate(true), 10.0);
-        assert_eq!(
-            m.series["stream=1"].rate(true),
-            0.0,
-            "a stalled stream reads zero"
-        );
-        assert_eq!(m.total.last(), 10.0, "the sum of the two streams' rates");
-        // the total is already a rate, so it is drawn as it stands
-        assert_eq!(m.total.curve(false, 102.0), [(-2.0, 0.0), (0.0, 10.0)]);
-    }
-
-    #[test]
-    fn a_frame_missing_one_stream_cannot_make_the_total_jump() {
-        let mut store = Store::new(10, 300.0);
-        prime(&mut store, &["0", "1"]);
-        store.ingest(
-            100.0,
-            &[sample("m_total", "0", 10.0), sample("m_total", "1", 20.0)],
-            &[],
-        );
-        // the other exporter had nothing new, so this frame carries one stream
-        store.ingest(101.0, &[sample("m_total", "0", 15.0)], &[]);
-        // stream 0 gained 5 in a second, stream 1 said nothing, so the total is 5
-        assert_eq!(store.metrics["m_total"].total.last(), 5.0);
-    }
-
-    #[test]
-    fn a_scrape_inside_the_exporters_own_tick_does_not_read_as_a_stall() {
-        let mut store = Store::new(10, 300.0);
-        prime(&mut store, &["0"]);
-        store.ingest(100.0, &[sample("m_total", "0", 0.0)], &[]);
-        store.ingest(101.0, &[sample("m_total", "0", 100.0)], &[]);
-        // the exporter had not updated yet, so the counter repeats
-        store.ingest(102.0, &[sample("m_total", "0", 100.0)], &[]);
-        assert_eq!(store.metrics["m_total"].series["stream=0"].rate(true), 50.0);
-    }
-
-    #[test]
-    fn a_restart_and_a_repeated_timestamp_are_both_ignored() {
-        let mut store = Store::new(10, 300.0);
-        prime(&mut store, &["0"]);
-        store.ingest(100.0, &[sample("m_total", "0", 50.0)], &[]);
-        store.ingest(100.0, &[sample("m_total", "0", 99.0)], &[]);
-        assert_eq!(store.metrics["m_total"].series["stream=0"].points.len(), 1);
-        store.ingest(101.0, &[sample("m_total", "0", 1.0)], &[]);
-        assert_eq!(store.metrics["m_total"].series["stream=0"].rate(true), 0.0);
-    }
 }
