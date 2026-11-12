@@ -9,7 +9,7 @@ use ratatui::{
     },
 };
 
-use crate::store::Store;
+use crate::store::{Store, per_second, scale, unit};
 use crate::{App, Focus};
 
 // dracula
@@ -217,7 +217,11 @@ fn series(frame: &mut Frame, area: Rect, app: &mut App) {
                 .collect::<Vec<_>>()
                 .join("  ");
             // a gauge's rate is its value, so the counter column stays empty
-            let total = if counter { si(t.last()) } else { String::new() };
+            let total = if counter {
+                si(t.last() / scale(name, counter))
+            } else {
+                String::new()
+            };
             Row::new(vec![clip(&labels, 120), si(rate), total]).style(if quiet {
                 Style::new().fg(RED)
             } else {
@@ -225,31 +229,25 @@ fn series(frame: &mut Frame, area: Rect, app: &mut App) {
             })
         })
         .collect();
-    let table = Table::new(
-        rows,
-        [
-            Constraint::Min(20),
-            Constraint::Length(12),
-            Constraint::Length(12),
-        ],
-    )
-    .header(
-        Row::new(if counter {
-            vec![
-                "labels".to_string(),
-                format!("rate {}", unit_label(name, true)),
-                format!("total {}", unit(name)),
-            ]
-        } else {
-            vec!["labels".to_string(), unit_label(name, false), String::new()]
-        })
-        .style(muted()),
-    )
-    .row_highlight_style(Style::new().bg(LINE).fg(FG))
-    .block(
-        panel(accent(&format!("{} series of {name}", metric.series.len())))
-            .border_style(focus(app, Focus::Series)),
-    );
+    let head = if counter {
+        vec![
+            "labels".to_string(),
+            format!("rate {}", unit_label(name, true)),
+            format!("total {}", unit(name, false)),
+        ]
+    } else {
+        vec!["labels".to_string(), unit_label(name, false), String::new()]
+    };
+    // the header is the widest cell in these columns, so it sets their width
+    let column = |s: &String| Constraint::Length(s.len().max(10) as u16);
+    let widths = [Constraint::Min(20), column(&head[1]), column(&head[2])];
+    let table = Table::new(rows, widths)
+        .header(Row::new(head).style(muted()))
+        .row_highlight_style(Style::new().bg(LINE).fg(FG))
+        .block(
+            panel(accent(&format!("{} series of {name}", metric.series.len())))
+                .border_style(focus(app, Focus::Series)),
+        );
     frame.render_stateful_widget(table, area, &mut app.series_state);
 }
 
@@ -316,7 +314,9 @@ pub fn si(v: f64) -> String {
     if !a.is_normal() {
         return format!("{v:.0}");
     }
-    let (div, prefix) = if a >= 1e9 {
+    let (div, prefix) = if a >= 1e12 {
+        (1e12, "T")
+    } else if a >= 1e9 {
         (1e9, "G")
     } else if a >= 1e6 {
         (1e6, "M")
@@ -334,30 +334,13 @@ pub fn si(v: f64) -> String {
     format!("{:.2}{prefix}", v / div)
 }
 
-// the last word of a name: by convention the unit (_bytes, _seconds) or what is
-// counted (_requests_total). A name that follows no convention reads as itself.
-fn unit(metric: &str) -> &str {
-    let base = metric.strip_suffix("_total").unwrap_or(metric);
-    let base = base.strip_suffix("_per_second").unwrap_or(base);
-    match base.rsplit('_').next().unwrap_or("") {
-        // a qualifier, not a unit: fall back to the token before it
-        "expected" | "count" | "sum" | "info" => base.rsplit('_').nth(1).unwrap_or(""),
-        u => u,
-    }
-}
-
-// a counter is drawn as a rate, and so is a gauge the exporter already divided
-fn per_second(metric: &str, counter: bool) -> bool {
-    counter || metric.ends_with("_per_second")
-}
-
 fn unit_label(metric: &str, counter: bool) -> String {
     let per = if per_second(metric, counter) {
         "/s"
     } else {
         ""
     };
-    format!("{}{per}", unit(metric))
+    format!("{}{per}", unit(metric, per_second(metric, counter)))
 }
 
 // a counter's rate read a second way: bytes on the wire, seconds spent as a duty cycle
@@ -365,8 +348,8 @@ fn hint(metric: &str, per_second: bool, rate: f64) -> Option<String> {
     if !per_second {
         return None;
     }
-    match unit(metric) {
-        "bytes" => Some(format!("{:.2} Gbit/s", rate * 8.0 / 1e9)),
+    match unit(metric, per_second) {
+        "bits" => Some(format!("{}B/s", si(rate / 8.0))),
         "seconds" => Some(format!("{:.1}% busy", rate * 100.0)),
         "ns" => Some(format!("{:.1}% busy", rate / 1e7)),
         _ => None,

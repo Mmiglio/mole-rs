@@ -84,6 +84,37 @@ impl Track {
     }
 }
 
+// the last word of a name: by convention the unit (_bytes, _seconds) or what is
+// counted (_requests_total). A name that follows no convention reads as itself.
+pub fn unit(metric: &str, per_second: bool) -> &str {
+    let base = metric.strip_suffix("_total").unwrap_or(metric);
+    let base = base.strip_suffix("_per_second").unwrap_or(base);
+    let u = match base.rsplit('_').next().unwrap_or("") {
+        // a qualifier, not a unit: fall back to the token before it
+        "expected" | "count" | "sum" | "info" => base.rsplit('_').nth(1).unwrap_or(""),
+        u => u,
+    };
+    // bytes going somewhere are read in bits; a byte quantity like a memory gauge is not
+    if per_second && u == "bytes" {
+        "bits"
+    } else {
+        u
+    }
+}
+
+// a byte counter is kept in bits, the unit its rate reads in
+pub fn scale(metric: &str, counter: bool) -> f64 {
+    match unit(metric, per_second(metric, counter)) {
+        "bits" => 8.0,
+        _ => 1.0,
+    }
+}
+
+// a counter is drawn as a rate, and so is a gauge the exporter already divided
+pub fn per_second(metric: &str, counter: bool) -> bool {
+    counter || metric.ends_with("_per_second")
+}
+
 pub struct Metric {
     pub counter: bool,
     pub series: BTreeMap<String, Track>,
@@ -117,9 +148,10 @@ impl Store {
                     series: BTreeMap::new(),
                     total: Track::default(),
                 });
+            let scale = scale(&s.metric, metric.counter);
             let track = metric.series.entry(key(&s.labels)).or_default();
             track.labels.clone_from(&s.labels);
-            track.push(t, s.value, keep);
+            track.push(t, s.value * scale, keep);
             touched.insert(&s.metric);
         }
         for name in touched {
