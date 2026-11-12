@@ -238,7 +238,6 @@ fn series(frame: &mut Frame, area: Rect, app: &mut App) {
     } else {
         vec!["labels".to_string(), unit_label(name, false), String::new()]
     };
-    // the header is the widest cell in these columns, so it sets their width
     let column = |s: &String| Constraint::Length(s.len().max(10) as u16);
     let widths = [Constraint::Min(20), column(&head[1]), column(&head[2])];
     let table = Table::new(rows, widths)

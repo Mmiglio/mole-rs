@@ -12,6 +12,7 @@ pub struct Track {
     pub labels: Vec<(String, String)>,
     pub points: VecDeque<(f64, f64)>,
     primed: bool,
+    value: f64,
 }
 
 impl Track {
@@ -20,7 +21,9 @@ impl Track {
         if self.points.back().is_some_and(|&(last, _)| t <= last) {
             return;
         }
-        // the first body was published at an unknown moment inside its tick, so it dates nothing
+        // the first body was published at an unknown moment inside its tick, so it dates
+        // nothing -- but a reading needs no date, only a rate does
+        self.value = v;
         if !self.primed {
             self.primed = true;
             return;
@@ -38,7 +41,7 @@ impl Track {
     }
 
     pub fn last(&self) -> f64 {
-        self.points.back().map_or(f64::NAN, |&(_, v)| v)
+        self.value
     }
 
     pub fn rate(&self, counter: bool) -> f64 {
@@ -102,7 +105,6 @@ pub fn unit(metric: &str, per_second: bool) -> &str {
     }
 }
 
-// a byte counter is kept in bits, the unit its rate reads in
 pub fn scale(metric: &str, counter: bool) -> f64 {
     match unit(metric, per_second(metric, counter)) {
         "bits" => 8.0,
@@ -110,7 +112,6 @@ pub fn scale(metric: &str, counter: bool) -> f64 {
     }
 }
 
-// a counter is drawn as a rate, and so is a gauge the exporter already divided
 pub fn per_second(metric: &str, counter: bool) -> bool {
     counter || metric.ends_with("_per_second")
 }
@@ -118,7 +119,6 @@ pub fn per_second(metric: &str, counter: bool) -> bool {
 pub struct Metric {
     pub counter: bool,
     pub series: BTreeMap<String, Track>,
-    // already the displayed quantity: a rate for counters, the value for gauges
     pub total: Track,
 }
 

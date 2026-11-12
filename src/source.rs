@@ -8,7 +8,7 @@ pub enum Source {
     Scrape {
         targets: Vec<String>,
         path: String,
-        seen: HashMap<String, u64>,
+        seen: HashMap<String, Seen>,
     },
     Prom {
         url: String,
@@ -59,7 +59,25 @@ impl Source {
     }
 }
 
-fn scrape(targets: &[String], path: &str, seen: &mut HashMap<String, u64>, now: f64) -> Poll {
+pub struct Seen {
+    mark: u64,
+    changed: f64,
+    tick: f64,
+    taken: f64,
+}
+
+impl Seen {
+    fn new(mark: u64, now: f64) -> Self {
+        Seen {
+            mark,
+            changed: now,
+            tick: 0.0,
+            taken: now,
+        }
+    }
+}
+
+fn scrape(targets: &[String], path: &str, seen: &mut HashMap<String, Seen>, now: f64) -> Poll {
     let mut poll = Poll::default();
     let mut samples = Vec::new();
     for target in targets {
@@ -69,10 +87,23 @@ fn scrape(targets: &[String], path: &str, seen: &mut HashMap<String, u64>, now: 
                     name: target.clone(),
                     error: None,
                 });
-                // a body we have already read carries no new sample, so it is not a tick
                 let mark = hash(&body);
-                if seen.insert(target.clone(), mark) == Some(mark) {
-                    continue;
+                if let Some(s) = seen.get_mut(target) {
+                    if s.mark == mark {
+                        // a repeat inside one tick is not a sample, a tick that repeats is a zero
+                        if s.tick <= 0.0 || now - s.taken < 2.0 * s.tick {
+                            continue;
+                        }
+                    } else {
+                        // an idle stretch inflates the gap between changes, so keep the shortest
+                        let d = now - s.changed;
+                        s.tick = if s.tick > 0.0 { s.tick.min(d) } else { d };
+                        s.changed = now;
+                        s.mark = mark;
+                    }
+                    s.taken = now;
+                } else {
+                    seen.insert(target.clone(), Seen::new(mark, now));
                 }
                 let mut e = parse::parse(&body);
                 // two exporters can carry the same labels, so say which one answered

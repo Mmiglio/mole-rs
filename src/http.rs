@@ -4,7 +4,6 @@ use std::time::Duration;
 
 const TIMEOUT: Duration = Duration::from_secs(3);
 
-// an exporter serves plain HTTP/1.1 on a port, so std is the whole client
 pub fn get(host: &str, path: &str) -> Result<String, String> {
     let addr = host
         .to_socket_addrs()

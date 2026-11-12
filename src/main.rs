@@ -214,7 +214,6 @@ impl App {
         };
         let next = (current.unwrap_or(0) as isize + delta).rem_euclid(len as isize) as usize;
         match self.focus {
-            // the series list belongs to the metric, so it starts over
             Focus::Metrics => {
                 self.metric_state.select(Some(next));
                 self.series_state.select(Some(0));

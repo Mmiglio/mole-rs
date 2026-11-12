@@ -11,7 +11,6 @@ pub struct Exposition {
     pub counters: Vec<String>,
 }
 
-// the prometheus text format: a TYPE line, then one line per series
 pub fn parse(body: &str) -> Exposition {
     let mut out = Exposition::default();
     for line in body.lines() {
