@@ -9,8 +9,11 @@ use ratatui::{
     },
 };
 
-use crate::store::{Store, per_second, scale, unit};
-use crate::{App, Focus};
+use std::collections::BTreeMap;
+
+use crate::group::Grouping;
+use crate::store::{Metric, Store, fault, per_second, scale, unit};
+use crate::{App, Focus, Prompt};
 
 // dracula
 const BG: Color = Color::Rgb(0x28, 0x2a, 0x36);
@@ -21,6 +24,11 @@ const CYAN: Color = Color::Rgb(0x8b, 0xe9, 0xfd);
 const PURPLE: Color = Color::Rgb(0xbd, 0x93, 0xf9);
 const GREEN: Color = Color::Rgb(0x50, 0xfa, 0x7b);
 const RED: Color = Color::Rgb(0xff, 0x55, 0x55);
+const ORANGE: Color = Color::Rgb(0xff, 0xb8, 0x6c);
+const PINK: Color = Color::Rgb(0xff, 0x79, 0xc6);
+const YELLOW: Color = Color::Rgb(0xf1, 0xfa, 0x8c);
+
+const WHEEL: &[Color] = &[CYAN, PINK, GREEN, ORANGE, PURPLE, YELLOW];
 
 fn muted() -> Style {
     Style::new().fg(MUTED)
@@ -124,9 +132,16 @@ fn metrics(frame: &mut Frame, area: Rect, app: &mut App) {
     let items: Vec<ListItem> = app
         .visible()
         .map(|(name, m)| {
+            let value = match (fault(name), m.total.last() > 0.0) {
+                (true, true) => Style::new().fg(RED).bold(),
+                (true, false) if m.series.values().any(|t| t.last() > 0.0) => {
+                    Style::new().fg(ORANGE)
+                }
+                _ => muted(),
+            };
             ListItem::new(Line::from(vec![
                 Span::raw(format!("{:<34}", clip(name, 34))),
-                Span::styled(format!(" {:>10}", si(m.total.last())), muted()),
+                Span::styled(format!(" {:>10}", si(m.total.last())), value),
             ]))
         })
         .collect();
@@ -136,20 +151,60 @@ fn metrics(frame: &mut Frame, area: Rect, app: &mut App) {
     frame.render_stateful_widget(list, area, &mut app.metric_state);
 }
 
+fn sum_curves(curves: &[Vec<(f64, f64)>]) -> Vec<(f64, f64)> {
+    let mut acc: BTreeMap<i64, f64> = BTreeMap::new();
+    for curve in curves {
+        for &(t, v) in curve {
+            *acc.entry((t * 1000.0) as i64).or_default() += v;
+        }
+    }
+    acc.into_iter()
+        .map(|(ms, v)| (ms as f64 / 1000.0, v))
+        .collect()
+}
+
+fn grouped(metric: &Metric, group: &Grouping, now: f64) -> Vec<(String, Vec<(f64, f64)>)> {
+    let mut by_value: BTreeMap<String, Vec<Vec<(f64, f64)>>> = BTreeMap::new();
+    for track in metric.series.values() {
+        let Some(value) = group.value(&track.labels) else {
+            continue;
+        };
+        by_value
+            .entry(value)
+            .or_default()
+            .push(track.curve(metric.counter, now));
+    }
+    by_value
+        .into_iter()
+        .map(|(value, curves)| (value, sum_curves(&curves)))
+        .collect()
+}
+
 fn chart(frame: &mut Frame, area: Rect, app: &App) {
     let Some((name, metric)) = app.metric() else {
         frame.render_widget(panel(accent("no data yet")), area);
         return;
     };
     let pinned = app.pinned_track();
-    let what = match pinned {
-        Some(t) => clip(&crate::store::key(&t.labels), 30),
-        None => format!("total of {} series", metric.series.len()),
+    let groups = match app.group() {
+        Some(group) => grouped(metric, group, app.now),
+        None => Vec::new(),
+    };
+    let what = match (app.group(), pinned) {
+        (Some(group), _) => format!("by {}, {} of them", group.spec.trim(), groups.len()),
+        (None, Some(t)) => clip(&crate::store::key(&t.labels), 30),
+        (None, None) => format!("total of {} series", metric.series.len()),
     };
     let track = pinned.unwrap_or(&metric.total);
     // the total is already a rate, a single series is still a raw counter
     let data = track.curve(pinned.is_some() && metric.counter, app.now);
-    let top = data.iter().map(|&(_, v)| v).fold(1e-9f64, f64::max);
+    // the total is not drawn when the chart is grouped, so it must not set the scale
+    let drawn: Vec<&(f64, f64)> = if groups.is_empty() {
+        data.iter().collect()
+    } else {
+        groups.iter().flat_map(|(_, c)| c.iter()).collect()
+    };
+    let top = drawn.iter().map(|&&(_, v)| v).fold(1e-9f64, f64::max);
     let rate = match pinned {
         Some(t) => t.rate(metric.counter),
         None => track.last(),
@@ -166,15 +221,35 @@ fn chart(frame: &mut Frame, area: Rect, app: &App) {
     if let Some(u) = hint(name, per_second(name, metric.counter), rate) {
         title.push(Span::styled(format!("≡ {u}  "), muted()));
     }
-    title.push(Span::styled(format!("[{what}] "), muted()));
+    match (app.prompt == Prompt::Group, &app.group) {
+        (true, _) => {
+            title.push(accent(&format!("group: {}", caret(&app.spec, app.cursor))).spans[0].clone())
+        }
+        (false, Err(e)) => title.push(Span::styled(format!("[{e}] "), Style::new().fg(RED))),
+        (false, Ok(_)) => title.push(Span::styled(format!("[{what}] "), muted())),
+    }
 
-    let dataset = Dataset::default()
-        .marker(symbols::Marker::HalfBlock)
-        .graph_type(GraphType::Line)
-        .style(Style::new().fg(CYAN))
-        .data(&data);
+    fn line<'a>(name: String, color: Color, data: &'a [(f64, f64)]) -> Dataset<'a> {
+        Dataset::default()
+            .name(name)
+            .marker(symbols::Marker::HalfBlock)
+            .graph_type(GraphType::Line)
+            .style(Style::new().fg(color))
+            .data(data)
+    }
+    let datasets: Vec<Dataset> = if groups.is_empty() {
+        vec![line(String::new(), CYAN, &data)]
+    } else {
+        groups
+            .iter()
+            .enumerate()
+            .map(|(i, (value, curve))| line(value.clone(), WHEEL[i % WHEEL.len()], curve))
+            .collect()
+    };
     frame.render_widget(
-        Chart::new(vec![dataset])
+        Chart::new(datasets)
+            // the default hides a legend taller than a quarter of the chart
+            .hidden_legend_constraints((Constraint::Ratio(1, 2), Constraint::Ratio(1, 2)))
             .style(Style::new().bg(BG))
             .block(panel(Line::from(title).centered()))
             .x_axis(
@@ -204,12 +279,21 @@ fn series(frame: &mut Frame, area: Rect, app: &mut App) {
         return;
     };
     let counter = metric.counter;
+    let bad = fault(name);
     let rows: Vec<Row> = metric
         .series
         .values()
         .map(|t| {
             let rate = t.rate(counter);
             let quiet = counter && rate == 0.0;
+            let style = match (bad, rate > 0.0, t.last() > 0.0) {
+                (true, true, _) => Style::new().fg(RED).bold(),
+                // quiet now, but it fired earlier in the run
+                (true, false, true) => Style::new().fg(ORANGE),
+                (true, false, false) => Style::new().fg(GREEN),
+                (false, false, _) if quiet => Style::new().fg(RED),
+                _ => Style::new(),
+            };
             let labels = t
                 .labels
                 .iter()
@@ -222,11 +306,7 @@ fn series(frame: &mut Frame, area: Rect, app: &mut App) {
             } else {
                 String::new()
             };
-            Row::new(vec![clip(&labels, 120), si(rate), total]).style(if quiet {
-                Style::new().fg(RED)
-            } else {
-                Style::new()
-            })
+            Row::new(vec![clip(&labels, 120), si(rate), total]).style(style)
         })
         .collect();
     let head = if counter {
@@ -258,10 +338,18 @@ fn panel(title: Line<'static>) -> Block<'static> {
 }
 
 fn search(app: &App) -> Line<'static> {
-    match (app.typing, app.filter.as_str()) {
+    match (app.prompt == Prompt::Filter, app.filter.as_str()) {
         (false, "") => accent("metrics"),
         (false, f) => accent(&format!("metrics /{f}")),
-        (true, f) => accent(&format!("metrics /{f}\u{2588}")),
+        (true, f) => accent(&format!("metrics /{}", caret(f, app.cursor))),
+    }
+}
+
+// the block sits between two characters, so it hides neither
+fn caret(text: &str, at: usize) -> String {
+    match text.split_at_checked(at) {
+        Some((a, b)) => format!("{a}\u{2588}{b}"),
+        None => format!("{text}\u{2588}"),
     }
 }
 
@@ -283,6 +371,7 @@ fn keys() -> Line<'static> {
         ("/", "filter"),
         ("tab", "pane"),
         ("up/down", "select"),
+        ("g", "group by labels"),
         ("enter", "pin a series"),
         ("esc", "the total"),
     ] {
@@ -342,7 +431,6 @@ fn unit_label(metric: &str, counter: bool) -> String {
     format!("{}{per}", unit(metric, per_second(metric, counter)))
 }
 
-// a counter's rate read a second way: bytes on the wire, seconds spent as a duty cycle
 fn hint(metric: &str, per_second: bool, rate: f64) -> Option<String> {
     if !per_second {
         return None;

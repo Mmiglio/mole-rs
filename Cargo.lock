@@ -772,6 +772,7 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "ratatui",
+ "regex",
  "serde_json",
 ]
 

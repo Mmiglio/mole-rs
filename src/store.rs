@@ -2,9 +2,8 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use crate::parse::Sample;
 
-// a scrape can land inside the exporter's tick and see no change, so look this far back
+// seconds a rate looks back, and the least it may measure over
 const RATE_WINDOW: f64 = 4.0;
-// and never over less than this, or a whole tick divides by a fraction of a second
 const MIN_SPAN: f64 = 1.0;
 
 #[derive(Default)]
@@ -21,8 +20,7 @@ impl Track {
         if self.points.back().is_some_and(|&(last, _)| t <= last) {
             return;
         }
-        // the first body was published at an unknown moment inside its tick, so it dates
-        // nothing -- but a reading needs no date, only a rate does
+        // the first body dates nothing: it was published somewhere inside its tick
         self.value = v;
         if !self.primed {
             self.primed = true;
@@ -44,6 +42,15 @@ impl Track {
         self.value
     }
 
+    // one point is one tick, so k of them span k periods, whenever the scrape saw them
+    fn period(&self) -> f64 {
+        let n = self.points.len();
+        match n < 2 {
+            true => 0.0,
+            false => (self.points[n - 1].0 - self.points[0].0) / (n - 1) as f64,
+        }
+    }
+
     pub fn rate(&self, counter: bool) -> f64 {
         if !counter {
             return self.last();
@@ -53,18 +60,16 @@ impl Track {
             return 0.0;
         }
         let (t1, v1) = self.points[n - 1];
-        let (t0, v0) = self
-            .points
-            .iter()
+        let i = (0..n - 1)
             .rev()
-            .find(|&&(t, _)| t1 - t >= RATE_WINDOW)
-            .copied()
-            .unwrap_or(self.points[0]);
+            .find(|&i| t1 - self.points[i].0 >= RATE_WINDOW)
+            .unwrap_or(0);
+        let span = self.period() * (n - 1 - i) as f64;
         // a restarted exporter counts from zero again
-        if t1 - t0 < MIN_SPAN || v1 < v0 {
+        if span < MIN_SPAN || v1 < self.points[i].1 {
             return 0.0;
         }
-        (v1 - v0) / (t1 - t0)
+        (v1 - self.points[i].1) / span
     }
 
     pub fn curve(&self, counter: bool, now: f64) -> Vec<(f64, f64)> {
@@ -72,23 +77,23 @@ impl Track {
             return self.points.iter().map(|&(t, v)| (t - now, v)).collect();
         }
         let mut out = Vec::with_capacity(self.points.len());
+        let period = self.period();
         let mut base = 0;
         for i in 1..self.points.len() {
             let (t1, v1) = self.points[i];
             while base + 1 < i && t1 - self.points[base + 1].0 >= RATE_WINDOW {
                 base += 1;
             }
-            let (t0, v0) = self.points[base];
-            if t1 - t0 >= MIN_SPAN && v1 >= v0 {
-                out.push((t1 - now, (v1 - v0) / (t1 - t0)));
+            let (_, v0) = self.points[base];
+            let span = period * (i - base) as f64;
+            if span >= MIN_SPAN && v1 >= v0 {
+                out.push((t1 - now, (v1 - v0) / span));
             }
         }
         out
     }
 }
 
-// the last word of a name: by convention the unit (_bytes, _seconds) or what is
-// counted (_requests_total). A name that follows no convention reads as itself.
 pub fn unit(metric: &str, per_second: bool) -> &str {
     let base = metric.strip_suffix("_total").unwrap_or(metric);
     let base = base.strip_suffix("_per_second").unwrap_or(base);
@@ -97,7 +102,7 @@ pub fn unit(metric: &str, per_second: bool) -> &str {
         "expected" | "count" | "sum" | "info" => base.rsplit('_').nth(1).unwrap_or(""),
         u => u,
     };
-    // bytes going somewhere are read in bits; a byte quantity like a memory gauge is not
+    // bytes going somewhere are read in bits, a byte quantity like a memory gauge is not
     if per_second && u == "bytes" {
         "bits"
     } else {
@@ -170,10 +175,65 @@ impl Store {
     }
 }
 
+pub fn fault(metric: &str) -> bool {
+    const WORDS: &[&str] = &[
+        "bad",
+        "fail",
+        "failed",
+        "err",
+        "errs",
+        "error",
+        "errors",
+        "drop",
+        "dropped",
+        "drops",
+        "lost",
+        "missing",
+        "trunc",
+        "truncated",
+        "starved",
+        "stalled",
+        "gap",
+        "gaps",
+        "no",
+        "late",
+        "dup",
+        "dups",
+        "incomplete",
+        "resync",
+        "resyncs",
+        "mismatch",
+        "mismatches",
+        "rejected",
+        "invalid",
+        "timeout",
+        "timeouts",
+        "overflow",
+        "discarded",
+        "aborted",
+        "crc",
+    ];
+    metric.split('_').any(|w| WORDS.contains(&w))
+}
+
 pub fn key(labels: &[(String, String)]) -> String {
     labels
         .iter()
         .map(|(k, v)| format!("{k}={v}"))
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fault;
+
+    #[test]
+    fn fault_words() {
+        assert!(fault("feroce_no_imm_total"));
+        // a token that merely starts with the word is not the word
+        assert!(!fault("http_request_latency_seconds"));
+        assert!(!fault("node_filesystem_nodes_free"));
+        assert!(!fault("feroce_wrote_bytes_total"));
+    }
 }

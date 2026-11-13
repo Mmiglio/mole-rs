@@ -1,3 +1,4 @@
+mod group;
 mod http;
 mod parse;
 mod source;
@@ -18,6 +19,7 @@ use ratatui::crossterm::terminal::{
 use ratatui::widgets::{ListState, TableState};
 use ratatui::{Terminal, backend::CrosstermBackend};
 
+use group::Grouping;
 use source::{Poll, Source, Target};
 use store::{Metric, Store, Track};
 
@@ -76,6 +78,13 @@ impl Args {
 }
 
 #[derive(PartialEq, Clone, Copy)]
+pub enum Prompt {
+    None,
+    Filter,
+    Group,
+}
+
+#[derive(PartialEq, Clone, Copy)]
 pub enum Focus {
     Metrics,
     Series,
@@ -93,7 +102,10 @@ pub struct App {
     series_state: TableState,
     pinned: bool,
     filter: String,
-    typing: bool,
+    spec: String,
+    group: Result<Option<Grouping>, String>,
+    prompt: Prompt,
+    cursor: usize,
 }
 
 impl App {
@@ -110,11 +122,14 @@ impl App {
             series_state: TableState::default(),
             pinned: false,
             filter: String::new(),
-            typing: false,
+            spec: String::new(),
+            group: Ok(None),
+            prompt: Prompt::None,
+            cursor: 0,
         }
     }
 
-    // the metric list the filter leaves, which is what every pane is indexed on
+    // every pane is indexed on this list
     fn visible(&self) -> impl Iterator<Item = (&String, &Metric)> {
         let needle = self.filter.to_lowercase();
         self.store
@@ -132,6 +147,10 @@ impl App {
         self.metric_state.select(any.then_some(0));
         self.series_state.select(Some(0));
         self.pinned = false;
+    }
+
+    pub fn group(&self) -> Option<&Grouping> {
+        self.group.as_ref().ok()?.as_ref()
     }
 
     fn pinned_track(&self) -> Option<&Track> {
@@ -166,25 +185,62 @@ impl App {
         if k.code == KeyCode::Char('c') && k.modifiers.contains(KeyModifiers::CONTROL) {
             return true;
         }
-        if self.typing {
+        if self.prompt != Prompt::None {
+            let group = self.prompt == Prompt::Group;
+            let mut at = self.cursor;
+            let text = if group {
+                &mut self.spec
+            } else {
+                &mut self.filter
+            };
+            at = at.min(text.len());
             match k.code {
                 KeyCode::Esc => {
-                    self.filter.clear();
-                    self.typing = false;
+                    text.clear();
+                    at = 0;
+                    self.prompt = Prompt::None;
                 }
-                KeyCode::Enter => self.typing = false,
+                KeyCode::Enter => self.prompt = Prompt::None,
                 KeyCode::Backspace => {
-                    self.filter.pop();
+                    if let Some(c) = text[..at].chars().next_back() {
+                        at -= c.len_utf8();
+                        text.remove(at);
+                    }
                 }
-                KeyCode::Char(c) => self.filter.push(c),
+                KeyCode::Delete => {
+                    if at < text.len() {
+                        text.remove(at);
+                    }
+                }
+                KeyCode::Left => at -= text[..at].chars().next_back().map_or(0, char::len_utf8),
+                KeyCode::Right => at += text[at..].chars().next().map_or(0, char::len_utf8),
+                KeyCode::Home => at = 0,
+                KeyCode::End => at = text.len(),
+                KeyCode::Char(c) => {
+                    text.insert(at, c);
+                    at += c.len_utf8();
+                }
                 _ => return false,
             }
-            self.reselect();
+            self.cursor = at;
+            if group {
+                self.group = Grouping::parse(&self.spec);
+                self.pinned = false;
+            } else {
+                self.reselect();
+            }
             return false;
         }
         match k.code {
             KeyCode::Char('q') => return true,
-            KeyCode::Char('/') => self.typing = true,
+            KeyCode::Char('/') => {
+                self.prompt = Prompt::Filter;
+                self.cursor = self.filter.len();
+            }
+            KeyCode::Char('g') => {
+                self.prompt = Prompt::Group;
+                self.cursor = self.spec.len();
+            }
             KeyCode::Tab | KeyCode::BackTab => {
                 self.focus = match self.focus {
                     Focus::Metrics => Focus::Series,
@@ -194,7 +250,11 @@ impl App {
             KeyCode::Up | KeyCode::Char('k') => self.step(-1),
             KeyCode::Down | KeyCode::Char('j') => self.step(1),
             KeyCode::Enter => self.pinned = self.focus == Focus::Series,
-            KeyCode::Esc => self.pinned = false,
+            KeyCode::Esc => {
+                self.pinned = false;
+                self.spec.clear();
+                self.group = Ok(None);
+            }
             _ => {}
         }
         false

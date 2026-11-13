@@ -61,7 +61,8 @@ impl Source {
 
 pub struct Seen {
     mark: u64,
-    changed: f64,
+    first: f64,
+    changes: u32,
     tick: f64,
     taken: f64,
 }
@@ -70,10 +71,32 @@ impl Seen {
     fn new(mark: u64, now: f64) -> Self {
         Seen {
             mark,
-            changed: now,
+            first: 0.0,
+            changes: 0,
             tick: 0.0,
             taken: now,
         }
+    }
+
+    fn take(&mut self, mark: u64, now: f64) -> bool {
+        if self.mark == mark {
+            // a repeat inside one tick is not a sample, a tick that repeats is a zero
+            let idle = self.tick > 0.0 && now - self.taken >= 2.0 * self.tick;
+            if idle {
+                self.taken = now;
+            }
+            return idle;
+        }
+        // the first change dates the clock, it does not measure it
+        if self.first == 0.0 {
+            self.first = now;
+        } else {
+            self.changes += 1;
+            self.tick = (now - self.first) / f64::from(self.changes);
+        }
+        self.mark = mark;
+        self.taken = now;
+        true
     }
 }
 
@@ -88,22 +111,15 @@ fn scrape(targets: &[String], path: &str, seen: &mut HashMap<String, Seen>, now:
                     error: None,
                 });
                 let mark = hash(&body);
-                if let Some(s) = seen.get_mut(target) {
-                    if s.mark == mark {
-                        // a repeat inside one tick is not a sample, a tick that repeats is a zero
-                        if s.tick <= 0.0 || now - s.taken < 2.0 * s.tick {
-                            continue;
-                        }
-                    } else {
-                        // an idle stretch inflates the gap between changes, so keep the shortest
-                        let d = now - s.changed;
-                        s.tick = if s.tick > 0.0 { s.tick.min(d) } else { d };
-                        s.changed = now;
-                        s.mark = mark;
+                let fresh = match seen.get_mut(target) {
+                    Some(s) => s.take(mark, now),
+                    None => {
+                        seen.insert(target.clone(), Seen::new(mark, now));
+                        true
                     }
-                    s.taken = now;
-                } else {
-                    seen.insert(target.clone(), Seen::new(mark, now));
+                };
+                if !fresh {
+                    continue;
                 }
                 let mut e = parse::parse(&body);
                 // two exporters can carry the same labels, so say which one answered
@@ -123,7 +139,6 @@ fn scrape(targets: &[String], path: &str, seen: &mut HashMap<String, Seen>, now:
     poll
 }
 
-// query_range gives the raw counters back, so the rate is computed the one way
 fn query(url: &str, select: &str, from: f64, to: f64) -> Result<Vec<(f64, Vec<Sample>)>, String> {
     let url = format!(
         "{}/api/v1/query_range?query={}&start={from:.0}&end={to:.0}&step=1",
@@ -185,4 +200,23 @@ fn encode(s: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Seen;
+
+    #[test]
+    fn tick() {
+        let mut s = Seen::new(1, 0.0);
+        assert!(s.take(2, 0.1));
+        assert!(!s.take(2, 0.4));
+        assert!(s.take(3, 1.1));
+        // one short gap must not shrink the tick
+        assert!(s.take(4, 1.3));
+        assert!(s.take(5, 2.3));
+        assert!(!s.take(5, 2.8));
+        // nothing for twice the tick is a real zero
+        assert!(s.take(5, 4.0));
+    }
 }

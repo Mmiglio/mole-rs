@@ -8,7 +8,12 @@ mole --target 127.0.0.1:9464 --target 127.0.0.1:9465
 mole --prometheus http://localhost:9090 --select '{__name__=~"feroce_.*"}'
 ```
 
-`q` quit · `/` filter the metric list · `tab` pane · `up/down` select · `enter` pin a series · `esc` back to the total
+`q` quit · `/` filter the metric list · `g` group the chart · `tab` pane · `up/down` select ·
+`enter` pin a series · `esc` back to the total
+
+`g` takes a comma separated list of terms, each a label key or `key=~regex`, and draws one
+line per group: `instance, name=~(puppi-core\d)`. A regex with a capture group groups by the
+capture, and a series no term matches is left out.
 
 | | |
 |---|---|
