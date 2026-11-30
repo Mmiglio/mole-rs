@@ -280,6 +280,16 @@ fn series(frame: &mut Frame, area: Rect, app: &mut App) {
     };
     let counter = metric.counter;
     let bad = fault(name);
+    let mut pads: Vec<usize> = Vec::new();
+    for track in metric.series.values() {
+        for (i, (k, v)) in track.labels.iter().enumerate() {
+            let width = k.chars().count() + v.chars().count() + 1;
+            match pads.get_mut(i) {
+                Some(pad) => *pad = (*pad).max(width),
+                None => pads.push(width),
+            }
+        }
+    }
     let rows: Vec<Row> = metric
         .series
         .values()
@@ -297,9 +307,11 @@ fn series(frame: &mut Frame, area: Rect, app: &mut App) {
             let labels = t
                 .labels
                 .iter()
-                .map(|(k, v)| format!("{k}={v}"))
+                .enumerate()
+                .map(|(i, (k, v))| format!("{:width$}", format!("{k}={v}"), width = pads[i]))
                 .collect::<Vec<_>>()
                 .join("  ");
+            let labels = labels.trim_end().to_string();
             // a gauge's rate is its value, so the counter column stays empty
             let total = if counter {
                 si(t.last() / scale(name, counter))

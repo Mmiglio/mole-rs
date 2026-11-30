@@ -23,6 +23,8 @@ capture, and a series no term matches is left out.
 | `--interval` | seconds between polls, default 0.25 |
 | `--window` | seconds the chart spans, default 60 |
 
+![](imgs/mole-example.png)
+
 ## What it assumes
 
 Nothing about the actual app. A counter is drawn as its per-second change, a gauge as itself,
